@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Run the superarchitecture rules over a project without touching its ESLint config.
- *   node bin/check.js --root ../my-app --modules src/modules --shared src/components --alias @/=src/ [--dir src] [--json]
+ *   node bin/check.js --root ../my-app --modules src/modules --shared src/components --alias @/=src/ [--roots src/routes] [--dir src] [--json]
  */
 import path from 'node:path';
 import { ESLint } from 'eslint';
@@ -20,6 +20,7 @@ const aliasArg = arg('alias', '@/=src/').replace(/@[A-Za-z]:\/[^=]*\//, '@/');
 const aliases = Object.fromEntries(aliasArg.split(',').filter(Boolean).map((a) => a.split('=')));
 const dir = arg('dir', 'src');
 const moduleSharedDirs = (arg('module-shared', 'shared,public') || '').split(',').filter(Boolean);
+const compositionRoots = (arg('roots', '') || '').split(',').filter(Boolean);
 
 const eslint = new ESLint({
   cwd: root,
@@ -29,7 +30,7 @@ const eslint = new ESLint({
       files: ['**/*.{ts,tsx,js,jsx}'],
       ignores: ['**/node_modules/**', '**/__tests__/**', '**/*.test.*', '**/*.stories.*', '**/dist/**', '**/.next/**'],
       languageOptions: { parser: tseslint.parser, parserOptions: { ecmaFeatures: { jsx: true }, sourceType: 'module' } },
-      settings: { superarchitecture: { root, modulesDir, sharedDir, moduleSharedDirs, aliases } },
+      settings: { superarchitecture: { root, modulesDir, sharedDir, moduleSharedDirs, compositionRoots, aliases } },
       ...plugin.configs.recommended,
     },
   ],

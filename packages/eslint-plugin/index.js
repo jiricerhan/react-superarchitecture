@@ -9,6 +9,8 @@
  *   aliases: { '@/': 'src/' },      // import prefixes -> project-relative dirs
  *   storeLibraries: ['react-redux', '@reduxjs/toolkit', 'zustand', 'jotai', 'valtio', 'mobx-react'],
  *   viewHooks: ['useRef', 'useId', 'useMemo', 'useCallback', 'useTransition', 'useDeferredValue', 'useImperativeHandle', 'useDebugValue'],
+ *   pageDirs: ['src/app', 'app', 'src/pages', 'pages'], // Next-style roots: page.tsx, layout.tsx ... are composition roots
+ *   compositionRoots: [],           // folders where every component file is a composition root (file-based routes)
  * }
  *
  * What stays in the analyzer (needs the type checker or the whole graph): wide / pass-through subscriptions,
@@ -26,6 +28,8 @@ const DEFAULTS = {
   aliases: { '@/': 'src/' },
   storeLibraries: ['react-redux', '@reduxjs/toolkit', 'zustand', 'jotai', 'valtio', 'mobx-react', 'mobx-react-lite'],
   viewHooks: ['useRef', 'useId', 'useMemo', 'useCallback', 'useTransition', 'useDeferredValue', 'useImperativeHandle', 'useDebugValue', 'useSyncExternalStore'],
+  pageDirs: ['src/app', 'app', 'src/pages', 'pages'],
+  compositionRoots: [],
 };
 
 function settingsOf(context) {
@@ -36,7 +40,7 @@ function fileInfo(context) {
   const s = settingsOf(context);
   const abs = context.filename ?? context.getFilename();
   const rel = path.relative(s.root, abs).replace(/\\/g, '/');
-  return { s, abs, rel, kind: classify(rel), module: moduleOf(rel, s) };
+  return { s, abs, rel, kind: classify(rel, s), module: moduleOf(rel, s) };
 }
 
 /** for every import declaration: the resolved target (project-relative) and its kind / module, or a package name */
@@ -47,7 +51,7 @@ function forEachImport(context, cb) {
       if (node.importKind === 'type') return;
       const spec = node.source.value;
       const rel = resolveImport(spec, info.abs, info.s);
-      if (rel) cb(node, { rel, kind: classify(rel), module: moduleOf(rel, info.s), name: path.posix.basename(rel).replace(/\.[^.]+$/, ''), pkg: null }, info);
+      if (rel) cb(node, { rel, kind: classify(rel, info.s), module: moduleOf(rel, info.s), name: path.posix.basename(rel).replace(/\.[^.]+$/, ''), pkg: null }, info);
       else cb(node, { rel: null, kind: null, module: null, name: spec, pkg: spec }, info);
     },
   };
@@ -74,7 +78,7 @@ const viewNoContainerImport = {
       const values = specifiers.filter((s) => s.importKind !== 'type' && s.exportKind !== 'type');
       if (specifiers.length && !values.length) return; // every specifier is type-only
       const rel = resolveImport(node.source.value, info.abs, info.s);
-      if (rel && classify(rel) === 'container') {
+      if (rel && classify(rel, info.s) === 'container') {
         context.report({ node: node.source, messageId: 'found', data: { view, target: path.posix.basename(rel).replace(/\.[^.]+$/, '') } });
         return;
       }
@@ -176,20 +180,38 @@ const containerNoStoreImport = {
 };
 
 const containerOneView = {
-  meta: { type: 'suggestion', docs: { description: 'a container renders only views, typically one, and puts containers into its slots; several views is usually a layout hidden in the container' }, schema: [], messages: { found: 'container {{container}} imports {{count}} views ({{views}}). A container typically renders one view and composes containers into its slots; if this is a layout of several views, it belongs in a view of its own (a loading/empty state next to the main view is fine).' } },
+  meta: {
+    type: 'suggestion',
+    docs: { description: 'a container renders only views, typically one, and puts containers into its slots; several views is usually a layout hidden in the container' },
+    // ignore: regex sources matched against the view's project-relative path (a module's loading / error view next to the main one)
+    schema: [{ type: 'object', properties: { ignore: { type: 'array', items: { type: 'string' } } }, additionalProperties: false }],
+    messages: { found: 'container {{container}} renders {{count}} views ({{views}}). A container typically renders one view and composes containers into its slots; if this is a layout of several views, it belongs in a view of its own (a loading/empty state next to the main view is fine: list it in the rule\'s `ignore` option).' },
+  },
   create(context) {
     const info = fileInfo(context);
     if (info.kind !== 'container') return {};
-    const views = [];
-    let last = null;
+    const ignore = (context.options[0]?.ignore ?? []).map((p) => new RegExp(p));
+    // a .tsx file can also export hooks or a provider (`useAuth` from auth.tsx): only what the container
+    // renders as an element counts as a view
+    const imported = [];
+    const rendered = new Set();
     return {
       ImportDeclaration(node) {
         if (node.importKind === 'type') return;
         const rel = resolveImport(node.source.value, info.abs, info.s);
-        if (rel && classify(rel) === 'view') { views.push(path.posix.basename(rel).replace(/\.[^.]+$/, '')); last = node.source; }
+        if (!rel || classify(rel, info.s) !== 'view' || ignore.some((re) => re.test(rel))) return;
+        const locals = node.specifiers.filter((s) => s.importKind !== 'type').map((s) => s.local.name);
+        imported.push({ name: path.posix.basename(rel).replace(/\.[^.]+$/, ''), locals, node: node.source });
+      },
+      JSXOpeningElement(node) {
+        let n = node.name;
+        while (n.type === 'JSXMemberExpression') n = n.object;
+        if (n.type === 'JSXIdentifier') rendered.add(n.name);
       },
       'Program:exit'() {
-        if (views.length > 1 && last) context.report({ node: last, messageId: 'found', data: { container: path.basename(info.rel), count: String(views.length), views: views.join(', ') } });
+        const views = imported.filter((v) => v.locals.some((l) => rendered.has(l)));
+        const last = views[views.length - 1];
+        if (views.length > 1) context.report({ node: last.node, messageId: 'found', data: { container: path.basename(info.rel), count: String(views.length), views: views.map((v) => v.name).join(', ') } });
       },
     };
   },
@@ -321,7 +343,7 @@ const rules = {
   'shared-no-module-import': sharedNoModuleImport,
 };
 
-const plugin = { meta: { name: 'eslint-plugin-superarchitecture', version: '0.1.0' }, rules, configs: {} };
+const plugin = { meta: { name: 'eslint-plugin-superarchitecture', version: '0.2.0' }, rules, configs: {} };
 
 /** flat config: `import superarchitecture from 'eslint-plugin-superarchitecture'; export default [superarchitecture.configs.recommended]` (add your TS parser) */
 plugin.configs.recommended = {

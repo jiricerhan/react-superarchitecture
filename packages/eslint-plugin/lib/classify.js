@@ -8,6 +8,7 @@ import path from 'node:path';
  * - utils / consts / types   -> util
  * - *.graphql, queries/      -> query
  * - page.tsx etc. under app  -> page
+ * - any component file under opts.compositionRoots (file-based route folders) -> page
  * - other .tsx               -> view
  */
 export function classify(relFile, opts = {}) {
@@ -25,9 +26,13 @@ export function classify(relFile, opts = {}) {
   if (/Slice$/.test(base) || /^store$/i.test(base) || /\/store\//.test(posix)) return 'store';
   if (/^(utils?|consts?|constants|types|helpers?|actionCreators|.*Adapter)$/.test(base) || /\/utils?\//.test(posix)) return 'util';
   if (pageDirs.some((d) => posix.startsWith(d + '/')) && /^(page|layout|template|default|error|loading|not-found)$/.test(base)) return 'page';
+  // file-based routers (TanStack Router, React Router): every route file composes containers, whatever its name
+  if ((ext === '.tsx' || ext === '.jsx') && underAny(posix, opts.compositionRoots)) return 'page';
   if (ext === '.tsx' || ext === '.jsx') return 'view';
   return 'other';
 }
+
+const underAny = (posix, dirs) => (dirs ?? []).some((d) => posix.startsWith(d.replace(/\/+$/, '') + '/'));
 
 /** is the file inside a module's public view folder (`<modulesDir>/<module>/<one of moduleSharedDirs>/`)? */
 export function inModuleShared(relFile, opts = {}) {
@@ -46,7 +51,7 @@ export function moduleOf(relFile, opts = {}) {
   const shared = opts.sharedDir?.replace(/\/+$/, '');
   const mods = opts.modulesDir?.replace(/\/+$/, '');
   if (shared && (posix === shared || posix.startsWith(shared + '/'))) return '@shared';
-  if (pageDirs.some((d) => posix.startsWith(d + '/'))) return '@app';
+  if (pageDirs.some((d) => posix.startsWith(d + '/')) || underAny(posix, opts.compositionRoots)) return '@app';
   if (mods && posix.startsWith(mods + '/')) {
     const seg = posix.slice(mods.length + 1).split('/')[0];
     return seg.includes('.') ? '' : seg;
